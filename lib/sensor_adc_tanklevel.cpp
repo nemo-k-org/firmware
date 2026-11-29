@@ -9,6 +9,8 @@
 ADS1115_WE adc = ADS1115_WE(0x48);
 String nemoKSensorKey;
 String nemoKSensorKeyDebugResistance;
+const char* const sensorLegends[] = { "Tank Level (%)", "Sensor Resistance (Ω)" };
+const uint8_t sensorDecimals[] = { 2, 0 };
 
 float nemoKADCTanklevel0;
 float nemoKADCTanklevel100;
@@ -24,6 +26,8 @@ void sensorSetup()
         send_error_message(1);
         ESP.restart();
     }
+
+    webServerSetupSensorValues(sensorLegends, 2, sensorDecimals);
 
     adc.setVoltageRange_mV(ADS1115_RANGE_4096);
     adc.setCompareChannels(ADS1115_COMP_1_GND);
@@ -68,6 +72,9 @@ void sensorLoop()
     nemokPrint(resistance);
     nemokPrint("percentage:");
     nemokPrint(percentage);
+
+    webServerSetSensorValue(0, percentage);
+    webServerSetSensorValue(1, resistance);
 
     if (nemokPrefs.get(NemokPreferences::KEY).length() > 0)
         sigK.sendDelta(nemokPrefs.get(NemokPreferences::KEY), percentage);
