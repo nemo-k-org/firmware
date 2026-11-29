@@ -19,8 +19,71 @@
 #define NEMOK_WEB_SERVER_ADMIN_USER "admin"
 #define NEMOK_WEB_SERVER_REALM "Nemo-K"
 #define NEMOK_WEB_SERVER_MAX_VALUE_LENGTH 64
+#define NEMOK_WEB_SERVER_MAX_SENSOR_VALUES 8
+#define NEMOK_WEB_SERVER_DEFAULT_DECIMALS 2
+#define NEMOK_WEB_SERVER_RESTART_DELAY_MS 1000
 
 ESP8266WebServer nemokWebServer(NEMOK_WEB_SERVER_PORT);
+
+// ---------------------------------------------------------------------------
+// Sensor values shown on the index page
+//
+// Usage in a sensor:
+//
+//   const char* const sensorLegends[] = { "Temperature (C)", "Resistance (ohm)" };
+//   const uint8_t sensorDecimals[] = { 1, 0 };              // optional
+//
+//   void sensorSetup() {
+//       webServerSetupSensorValues(sensorLegends, 2, sensorDecimals);
+//   }
+//
+//   void sensorLoop() {
+//       float values[] = { tempCelsius, resistance };
+//       webServerSetSensorValues(values);
+//   }
+//
+// The legend and decimals arrays are not copied, only pointed to, so they must
+// stay valid (use global const arrays). Values are copied into a fixed array.
+// Values that have not been set yet are NAN and shown as "-".
+// ---------------------------------------------------------------------------
+
+const char* const* webServerSensorLegends = nullptr;
+const uint8_t* webServerSensorDecimals = nullptr;
+uint8_t webServerSensorValueCount = 0;
+float webServerSensorValues[NEMOK_WEB_SERVER_MAX_SENSOR_VALUES];
+unsigned long webServerSensorValuesUpdated = 0;  // millis() of last update, 0 = never
+
+void webServerSetupSensorValues(const char* const* legends, uint8_t count, const uint8_t* decimals = nullptr) {
+    if (count > NEMOK_WEB_SERVER_MAX_SENSOR_VALUES) {
+        nemokPrint("webServerSetupSensorValues: too many values, extra values ignored");
+        count = NEMOK_WEB_SERVER_MAX_SENSOR_VALUES;
+    }
+
+    webServerSensorLegends = legends;
+    webServerSensorDecimals = decimals;
+    webServerSensorValueCount = count;
+
+    for (uint8_t n = 0; n < NEMOK_WEB_SERVER_MAX_SENSOR_VALUES; n++) {
+        webServerSensorValues[n] = NAN;
+    }
+}
+
+void webServerSetSensorValues(const float* values) {
+    for (uint8_t n = 0; n < webServerSensorValueCount; n++) {
+        webServerSensorValues[n] = values[n];
+    }
+    webServerSensorValuesUpdated = millis();
+}
+
+void webServerSetSensorValue(uint8_t index, float value) {
+    if (index >= webServerSensorValueCount) return;
+
+    webServerSensorValues[index] = value;
+    webServerSensorValuesUpdated = millis();
+}
+
+// Restart is done from webServerHandle() after the response has been sent
+unsigned long webServerRestartAt = 0;  // millis(), 0 = no restart requested
 
 bool webServerAuthenticate() {
     if (nemokPrefs.get(NemokPreferences::ADMPASS).length() == 0) {
@@ -74,15 +137,76 @@ void webServerAppendField(String& page, const char* name, const String& value, c
     page += F("\"></label></p>");
 }
 
+void webServerAppendPageHeader(String& page) {
+    page += F("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+              "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+              "<title>Nemo-K: ");
+    page += webServerHtmlEscape(nemokPrefs.get(NemokPreferences::HOSTNAME));
+    page += ("</title></head><body><h1>");
+    page += webServerHtmlEscape(nemokPrefs.get(NemokPreferences::HOSTNAME));
+    page += F("</h1>");
+}
+
+void webServerHandleIndex() {
+    String page;
+    page.reserve(1024);
+
+    webServerAppendPageHeader(page);
+
+    if (webServerSensorValueCount > 0) {
+        page += F("<table>");
+        for (uint8_t n = 0; n < webServerSensorValueCount; n++) {
+            page += F("<tr><td>");
+            page += webServerHtmlEscape(webServerSensorLegends[n]);
+            page += F("</td><td>");
+            if (isnan(webServerSensorValues[n])) {
+                page += '-';
+            }
+            else {
+                uint8_t decimals = webServerSensorDecimals ? webServerSensorDecimals[n] : NEMOK_WEB_SERVER_DEFAULT_DECIMALS;
+                page += String(webServerSensorValues[n], decimals);
+            }
+            page += F("</td></tr>");
+        }
+        page += F("</table><p>");
+
+        if (webServerSensorValuesUpdated == 0) {
+            page += F("No measurements yet.");
+        }
+        else {
+            page += F("Updated ");
+            page += (millis() - webServerSensorValuesUpdated) / 1000;
+            page += F(" s ago.");
+        }
+        page += F("</p>");
+    }
+
+    page += F("<ul><li><a href=\"/\">Reload</a></li>");
+    page += F("<li><a href=\"/admin\">Change settings</a></li>");
+    page += F("<li><a href=\"/restart\">Restart sensor</a></ul></body></html>");
+
+    nemokWebServer.send(200, "text/html", page);
+}
+
+void webServerHandleRestart() {
+    String page;
+    page.reserve(512);
+
+    page += F("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+              "<meta http-equiv=\"refresh\" content=\"15;url=/\">"
+              "<title>Nemo-K</title></head><body>"
+              "<p>Restarting. This page returns to the front page in 15 seconds.</p>"
+              "</body></html>");
+
+    nemokWebServer.send(200, "text/html", page);
+    webServerRestartAt = millis() + NEMOK_WEB_SERVER_RESTART_DELAY_MS;
+}
+
 void webServerSendForm(const String& message) {
     String page;
     page.reserve(2048);
 
-    page += F("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-              "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-              "<title>Nemo-K</title></head><body><h1>");
-    page += webServerHtmlEscape(nemokPrefs.get(NemokPreferences::HOSTNAME));
-    page += F("</h1>");
+    webServerAppendPageHeader(page);
 
     if (message.length() > 0) {
         page += F("<p><b>");
@@ -90,7 +214,7 @@ void webServerSendForm(const String& message) {
         page += F("</b></p>");
     }
 
-    page += F("<form method=\"post\" action=\"/\">");
+    page += F("<form method=\"post\" action=\"/admin\">");
 
     for (int n = 0; n < NemokPreferences::STRING_KEY_COUNT; n++) {
         NemokPreferences::StringKey key = static_cast<NemokPreferences::StringKey>(n);
@@ -108,12 +232,13 @@ void webServerSendForm(const String& message) {
 
     page += F("<p><input type=\"submit\" value=\"Save\"></p></form>"
               "<p>Restart the sensor to take the new values into use.</p>"
+              "<p><a href=\"/\">Back</a></p>"
               "</body></html>");
 
     nemokWebServer.send(200, "text/html", page);
 }
 
-void webServerHandleRoot() {
+void webServerHandleAdmin() {
     if (!webServerAuthenticate()) return;
 
     webServerSendForm("");
@@ -182,8 +307,6 @@ void webServerHandleSave() {
 }
 
 void webServerHandleNotFound() {
-    if (!webServerAuthenticate()) return;
-
     nemokWebServer.send(404, "text/plain", "404: Not found");
 }
 
@@ -205,8 +328,10 @@ void webServerSetupMdns() {
 }
 
 void webServerSetup() {
-    nemokWebServer.on("/", HTTP_GET, webServerHandleRoot);
-    nemokWebServer.on("/", HTTP_POST, webServerHandleSave);
+    nemokWebServer.on("/", HTTP_GET, webServerHandleIndex);
+    nemokWebServer.on("/admin", HTTP_GET, webServerHandleAdmin);
+    nemokWebServer.on("/admin", HTTP_POST, webServerHandleSave);
+    nemokWebServer.on("/restart", HTTP_GET, webServerHandleRestart);
     nemokWebServer.onNotFound(webServerHandleNotFound);
     nemokWebServer.begin();
     nemokPrint("Web server started on port 80");
@@ -217,4 +342,9 @@ void webServerSetup() {
 void webServerHandle() {
     nemokWebServer.handleClient();
     MDNS.update();
+
+    if (webServerRestartAt != 0 && (long)(millis() - webServerRestartAt) >= 0) {
+        nemokPrint("Restart requested from web server");
+        ESP.restart();
+    }
 }

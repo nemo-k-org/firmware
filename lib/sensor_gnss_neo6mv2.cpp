@@ -13,6 +13,48 @@ String _neo6mv2_headingTrue;
 const int _neo6mv2_locationJsonBufferSize = 1024;
 char _neo6mv2_locationJsonBuffer[_neo6mv2_locationJsonBufferSize];
 
+enum {
+    NEO6MV2_WEB_LATITUDE,
+    NEO6MV2_WEB_LONGITUDE,
+    NEO6MV2_WEB_SPEED,
+    NEO6MV2_WEB_HEADING,
+    NEO6MV2_WEB_ALTITUDE,
+    NEO6MV2_WEB_SATELLITES,
+    NEO6MV2_WEB_HDOP,
+    NEO6MV2_WEB_FIX_AGE,
+    NEO6MV2_WEB_VALUE_COUNT
+};
+
+const char* const sensorLegends[NEO6MV2_WEB_VALUE_COUNT] = {
+    "Latitude (deg)",
+    "Longitude (deg)",
+    "Speed over ground (m/s)",
+    "Heading true (rad)",
+    "Antenna altitude (m)",
+    "Satellites",
+    "Horizontal dilution",
+    "Position age (s)",
+};
+
+// float has ~7 significant digits, so 5 decimals (~1 m) is the useful limit for coordinates
+const uint8_t sensorDecimals[NEO6MV2_WEB_VALUE_COUNT] = { 5, 5, 2, 3, 0, 0, 1, 0 };
+
+void _neo6mv2_updateWebServerValues()
+{
+    float values[NEO6MV2_WEB_VALUE_COUNT];
+
+    values[NEO6MV2_WEB_LATITUDE] = gps.location.isValid() ? gps.location.lat() : NAN;
+    values[NEO6MV2_WEB_LONGITUDE] = gps.location.isValid() ? gps.location.lng() : NAN;
+    values[NEO6MV2_WEB_SPEED] = gps.speed.isValid() ? gps.speed.mps() : NAN;
+    values[NEO6MV2_WEB_HEADING] = gps.course.isValid() ? gps.course.deg() * DEG_TO_RAD : NAN;
+    values[NEO6MV2_WEB_ALTITUDE] = gps.altitude.isValid() ? gps.altitude.meters() : NAN;
+    values[NEO6MV2_WEB_SATELLITES] = gps.satellites.isValid() ? gps.satellites.value() : NAN;
+    values[NEO6MV2_WEB_HDOP] = gps.hdop.isValid() ? gps.hdop.hdop() : NAN;
+    values[NEO6MV2_WEB_FIX_AGE] = gps.location.isValid() ? gps.location.age() / 1000 : NAN;
+
+    webServerSetSensorValues(values);
+}
+
 void sensorSetup()
 {
     Serial.begin(9600);
@@ -29,6 +71,8 @@ void sensorSetup()
     _neo6mv2_speedOverGround = vesselPrefix + "navigation.speedOverGround";
     _neo6mv2_horizontalDilution = vesselPrefix + "navigation.gnss.horizontalDilution";
     _neo6mv2_headingTrue = vesselPrefix + "navigation.headingTrue";
+
+    webServerSetupSensorValues(sensorLegends, NEO6MV2_WEB_VALUE_COUNT, sensorDecimals);
 }
 
 void sensorLoop()
@@ -68,11 +112,13 @@ void sensorLoop()
             }
 
             if (gps.course.isValid()) {
-                double courseInRadians = gps.course.value() * 0.01745329;
+                double courseInRadians = gps.course.deg() * DEG_TO_RAD;
                 sigK.addDeltaValue(_neo6mv2_headingTrue, courseInRadians);
             }
 
             sigK.sendDelta();
+
+            _neo6mv2_updateWebServerValues();
         }
     }
 }
